@@ -132,10 +132,11 @@ voltage-verify manifest --image ghcr.io/you/app:1.4.2 --artifact model.safetenso
     --statement "inference run for customer X" -o manifest.json
 ```
 
-Copy `manifest.json` into the VM (scp), then, as root inside the VM:
+Copy `manifest.json` into the VM (scp), then, as root inside the VM (sudo resets `PATH` on
+Ubuntu, so pass the full path of the Python that has voltage-verify):
 
 ```
-sudo -E python -m voltage_verify attest --manifest manifest.json -o bundle.json
+sudo -E "$(command -v python)" -m voltage_verify attest --manifest manifest.json -o bundle.json
 ```
 
 Copy `bundle.json` back, then:
@@ -304,7 +305,7 @@ voltage-verify health -o health.json
 # on your machine, with health.json copied back
 voltage-verify manifest --image ghcr.io/you/app:1.4.2 --health health.json -o manifest.json
 # in the VM, as root, with manifest.json copied in
-sudo -E python -m voltage_verify attest --manifest manifest.json -o bundle.json
+sudo -E "$(command -v python)" -m voltage_verify attest --manifest manifest.json -o bundle.json
 # on your machine
 voltage-verify verify bundle.json --challenge <challenge> --health health.json
 ```

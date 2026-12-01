@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* Docs: the README runs `attest` with `sudo -E "$(command -v python)" -m voltage_verify`.
+  `sudo -E python` failed from a venv on Ubuntu (`No module named voltage_verify`): sudo resets
+  `PATH`, so it started the system Python.
+
 ## 0.4.0 (2026-11-23)
 
 A hardware health check for NVIDIA GPUs, and a way to put its report under the attestation.
