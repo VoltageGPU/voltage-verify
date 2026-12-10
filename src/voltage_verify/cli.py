@@ -371,6 +371,54 @@ def cmd_health(args: argparse.Namespace) -> int:
     return exit_code(doc["result"])
 
 
+def _read_capped(path: str, cap: int) -> bytes:
+    """A file of at most ``cap`` bytes. Raises OSError, or ValueError when it is larger."""
+    with Path(path).open("rb") as handle:
+        raw = handle.read(cap + 1)
+    if len(raw) > cap:
+        raise ValueError(f"{path} is larger than {cap // 1024} KiB")
+    return raw
+
+
+def _print_receipt(report: Report, payload: dict[str, Any] | None, verdict: str) -> None:
+    width = max(len(c.name) for c in report.checks)
+    for check in report.checks:
+        print(f"[{check.label}] {check.name.ljust(width)}  {check.detail}")
+    if payload is not None:
+        results = [c["result"] for c in payload["checks"]]
+        build = payload["verifier"]["build"]
+        print(f"\nproof     {payload['proof_id']}")
+        print(f"verifier  {payload['verifier']['id']}" + (f" (build {build})" if build else ""))
+        print(f"checked   {payload['verified_at']}  (the signer's clock, not an independent timestamp)")
+        print(f"checks    {results.count('pass')} pass, {results.count('fail')} fail, {results.count('warn')} warn")
+    print("\nRESULT:", verdict)
+
+
+def cmd_receipt(args: argparse.Namespace) -> int:
+    from . import receipt as rc  # imported late: ML-DSA is only needed here (extra [pq])
+
+    try:
+        loaded = rc.load_receipt(Path(args.receipt))
+        public_key = rc.load_public_key(_read_capped(args.pubkey, rc.MAX_KEY_BYTES))
+        bundle = _read_capped(args.bundle, rc.MAX_BUNDLE_BYTES) if args.bundle else None
+    except (rc.PostQuantumUnavailableError, ValueError) as err:  # ReceiptError is a ValueError
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+    except OSError as err:
+        print(f"error: cannot read {err.filename or 'a file'}: {type(err).__name__}", file=sys.stderr)
+        return 2
+    report = rc.check_receipt(loaded, public_key, bundle, Path(args.bundle).name if args.bundle else "the bundle")
+    verdict = rc.receipt_verdict(report)
+    signed = any(c.name == "receipt.signature" and c.ok for c in report.checks)  # the payload is read only then
+    if args.json:
+        checks = [{"name": c.name, "result": c.label, "detail": c.detail} for c in report.checks]
+        doc = {"ok": report.ok, "result": verdict, "checks": checks, "receipt": loaded.payload if signed else None}
+        print(json.dumps(doc, indent=2))
+    else:
+        _print_receipt(report, loaded.payload if signed else None, verdict)
+    return 0 if report.ok else 1
+
+
 def _add_measurement_args(parser: argparse.ArgumentParser) -> None:
     for name, text in MEASUREMENT_HELP.items():
         parser.add_argument(f"--expect-{name}", metavar="HEX", help=text)
@@ -443,6 +491,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--offline", action="store_true")
     s.add_argument("--max-collateral-age", type=_days, default=DEFAULT_MAX_COLLATERAL_AGE, metavar="DAYS", help=MAX_AGE_HELP)
     s.set_defaults(func=cmd_selftest)
+
+    r = sub.add_parser(
+        "receipt",
+        help="check a verification receipt signed with ML-DSA-87 (post-quantum), and its link to a bundle",
+        description=(
+            "Check a receipt issued by a verifier (voltagegpu.com when it publishes a bundle): its ML-DSA-87 "
+            "signature under the key you trust, then the result it records and, with --bundle, that it names this "
+            "bundle file and its manifest. Needs the pq extra, voltage-verify[pq]. The receipt's "
+            "date is the signer's clock. Exit code 0 valid, 1 a check failed, 2 unusable input."
+        ),
+    )
+    r.add_argument("receipt", help="receipt.json")
+    r.add_argument("--pubkey", required=True, metavar="FILE", help="the verifier's ML-DSA-87 public key, PEM or DER")
+    r.add_argument("--bundle", metavar="FILE", help="the bundle the receipt should name (bundle.json of the proof's page)")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(func=cmd_receipt)
 
     h = sub.add_parser(
         "health",

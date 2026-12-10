@@ -35,6 +35,12 @@ dependencies = [
 [project.optional-dependencies]
 # Only needed on the attested VM, to talk to the NVIDIA GPU and to NRAS.
 attest = ["nv-attestation-sdk>=2.7", "nvidia-ml-py>=12"]
+# Only needed by `voltage-verify receipt`: ML-DSA-87 with the OpenSSL of the wheels arrived in
+# cryptography 48.0.0 (47.0.0 has the API, but only for AWS-LC and BoringSSL builds; a build linked
+# to a system OpenSSL older than 3.5 has none). Not with [attest] in one environment
+# (nv-attestation-sdk 2.7 pins cryptography 43.0.1): receipts are checked on the verifier's
+# machine, never on the VM.
+pq = ["cryptography>=48"]
 dev = ["pytest>=7", "ruff>=0.6", "mypy>=1.10"]
 
 [project.scripts]

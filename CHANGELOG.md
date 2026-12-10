@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+* `voltage-verify receipt receipt.json --pubkey key.pem [--bundle bundle.json] [--json]`: checks a
+  verification receipt signed with ML-DSA-87 (FIPS 204), the post-quantum signature of CNSA 2.0:
+  the key named by the receipt, the signature over the canonical payload (context
+  `voltage-verify-receipt/1`), the result it records and, with `--bundle`, the SHA-256 of the
+  bundle file and of its canonical manifest. A receipt shows that the holder of the key checked
+  this bundle with this result; it does not make the Intel and NVIDIA ECDSA signatures inside the
+  bundle quantum-resistant, and its date is the signer's clock. Needs the new `pq` extra
+  (`pip install "voltage-verify[pq]"`, cryptography 48 or later); the base install and every other
+  command are unchanged. Tested on NIST ACVP ML-DSA-87 vectors (key generation and signature
+  verification).
 * Docs: the README runs `attest` with `sudo -E "$(command -v python)" -m voltage_verify`.
   `sudo -E python` failed from a venv on Ubuntu (`No module named voltage_verify`): sudo resets
   `PATH`, so it started the system Python.
