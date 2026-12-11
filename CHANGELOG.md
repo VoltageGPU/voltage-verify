@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-11)
 
 Verification receipts, optional. Nothing changes for a bundle, a manifest or any existing command:
 `manifest`, `attest`, `verify`, `selftest`, `quote` and `health` print the same lines and return
