@@ -93,6 +93,8 @@ Verified does **not** mean:
 ```
 # verifier machine: Python 3.10+, cryptography, PyJWT
 pip install voltage-verify
+# optional, to check verification receipts (ML-DSA-87, cryptography 48 or later)
+pip install "voltage-verify[pq]"
 # inside the VM: the NVIDIA SDK first (it pins cryptography and PyJWT), then the tool
 pip install nv-attestation-sdk nvidia-ml-py
 pip install --no-deps voltage-verify
@@ -364,6 +366,72 @@ of 25%, 75% and 90% are hwcheck's, the last two set from one run on an 8x H100 S
 itself has been tested on recorded fixtures and on the CPU build of PyTorch, not yet on a
 multi-GPU machine.
 And like any program running on the machine, it reports what the driver tells it.
+
+## Verification receipts (`receipt`)
+
+New in 0.5.0, and optional. When you publish a bundle on
+[voltagegpu.com/verify/share](https://voltagegpu.com/verify/share), you choose between the proof
+alone (the default) and the proof with a *receipt*: a small JSON file in which VoltageGPU states,
+under an ML-DSA-87 signature (FIPS 204, a post-quantum signature), which bundle it checked, the
+manifest that bundle commits to, the result of every check and when it checked. `receipt` checks
+that file on your own machine:
+
+```
+pip install "voltage-verify[pq]"
+curl -fsSLO https://voltagegpu.com/verified/<id>/receipt.json
+curl -fsSL -o bundle.json https://voltagegpu.com/verified/<id>/bundle.json
+curl -fsSL -o receipt-key.pem https://voltagegpu.com/verified/receipt-keys/<key id, hex>.pem
+voltage-verify receipt receipt.json --pubkey receipt-key.pem --bundle bundle.json
+```
+
+The checks, in order:
+
+| Check | Passes when |
+|---|---|
+| `receipt.key` | the receipt names the key given with `--pubkey` (`key_id` = `sha256:` + SHA-256 of the public key in SPKI DER, what `openssl pkey -pubin -outform DER \| sha256sum` prints) |
+| `receipt.signature` | the ML-DSA-87 signature matches the canonical payload (sorted keys, no spaces, UTF-8, the serialisation of the manifest), context `voltage-verify-receipt/1` |
+| `receipt.bundle` | with `--bundle`: the SHA-256 of the file is the receipt's `bundle_sha256` |
+| `receipt.manifest` | with `--bundle`: the SHA-256 of the bundle's canonical manifest is the receipt's `manifest_sha256` |
+| `receipt.verdict` | the receipt records a `VERIFIED` result |
+
+The payload is read only once its signature holds. Exit code 0 means `RESULT: RECEIPT VALID`, 1
+means a check failed, 2 means the receipt or the key is unusable, or ML-DSA is not available
+(the error says to install the `pq` extra). `--json` prints the checks and, when the signature
+holds, the payload.
+
+`--bundle` wants the `bundle.json` downloaded from the proof's page: the published file is a
+sanitised copy of what was uploaded, so the file you uploaded yourself fails `receipt.bundle`
+and still passes `receipt.manifest`.
+
+Where things are on voltagegpu.com:
+
+* a page published with a receipt links it: `https://voltagegpu.com/verified/<id>/receipt.json`
+  (a page published without one answers 404 there);
+* the public keys: `https://voltagegpu.com/verified/receipt-keys.json` lists every key with its
+  `key_id`, status (`active`, `retired`, `revoked`), first and last day and PEM, and
+  `https://voltagegpu.com/verified/receipt-keys/<key id, hex>.pem` serves each one. A retired
+  key's receipts stay valid; a revoked key's receipts cannot be trusted, whatever their date.
+
+Getting a receipt through the API: `POST https://voltagegpu.com/api/verify/publish` with
+`{"bundle": <bundle>, "publish": true, "receipt": true}`. Without `"receipt"`, or with
+`"receipt": false`, you get the usual proof alone, with the same answer as before. A page created
+with a receipt adds `"receiptUrl"` and `"receipt"` (the receipt itself) to the answer. Evidence
+that already has a page gets no new receipt: `"receiptUrl"` is that page's receipt, or `null`.
+When no receipt can be signed, the answer is 503 and nothing is stored, so a page is never
+published without the receipt that was asked for.
+
+What a receipt proves, and what it does not:
+
+* it proves that VoltageGPU, the holder of the key, checked this bundle with this result. Without
+  the private key nobody can make a receipt that passes, with a quantum computer or without;
+* it does not make the Intel (ECDSA P-256) and NVIDIA (ECDSA P-384) signatures inside the bundle
+  post-quantum, and does not replace them: `voltage-verify verify` on the bundle is still the
+  check whose trust chain ends at Intel and NVIDIA rather than at VoltageGPU;
+* `verified_at` is VoltageGPU's own clock, not an independent timestamp.
+
+The `pq` extra needs cryptography 48 or later (ML-DSA with the OpenSSL 3.5 of its wheels). It does
+not install next to `[attest]`, whose NVIDIA SDK pins cryptography 43.0.1: check receipts on your
+own machine, not in the VM.
 
 ## Bundle format
 
