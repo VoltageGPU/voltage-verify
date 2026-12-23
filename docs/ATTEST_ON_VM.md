@@ -19,8 +19,22 @@ pip install --no-deps voltage-verify
 Install the NVIDIA SDK first: it pins `cryptography==43.0.1` and `PyJWT 2.7`, both inside the
 ranges this tool accepts, and pulls the NVIDIA local verifier and `nvidia-ml-py`. The first
 install takes a minute. `pip install "voltage-verify[attest]"` in one step also works, but
-letting pip resolve both at once is slower on the VM than the two commands above. Without
-PyPI access, install the wheel mirrored at
+letting pip resolve both at once is slower on the VM than the two commands above.
+
+The SDK needs Python 3.12 or older: it pins an lxml that has no build for a newer Python and does
+not compile on 3.14. On Ubuntu 26.04 (Python 3.14), give the tool a Python 3.12 of its own with
+[uv](https://docs.astral.sh/uv/), the system one stays as it is:
+
+```
+curl -LsSf https://astral.sh/uv/install.sh | sh
+~/.local/bin/uv tool install --python 3.12 "voltage-verify[attest]"
+sudo env PYTHONDONTWRITEBYTECODE=1 ~/.local/bin/voltage-verify attest --manifest manifest.json -o bundle.json
+```
+
+The variable keeps root from leaving files of its own in that copy, which would block its next
+upgrade.
+
+Without PyPI access, install the wheel mirrored at
 https://voltagegpu.com/blog/two-proofs/voltage-verify/ with `--no-deps`.
 
 ## Multi-GPU nodes (NVIDIA Protected PCIe mode)
@@ -48,7 +62,9 @@ What happens, in order:
 2. `report_data = SHA-512(manifest)` is written to a fresh entry under
    `/sys/kernel/config/tsm/report/`, the quote is read from `outblob` (retry only on
    `EINVAL`, which signals a concurrent request; any other error stops);
-3. the NVIDIA SDK is called with `nonce = SHA-256(manifest)` against NRAS;
+3. the NVIDIA SDK reads every GPU's report over `nonce = SHA-256(manifest)`, and NRAS judges it in
+   claims version 2.0, or in 4.0 if it answers that this driver needs it (code 4024, drivers
+   released with CUDA 13.5 and later); the last line of this step names the version used;
 4. NRAS's JWKS (always: the verifier takes NVIDIA's signing keys from the bundle only) and
    Intel's TCB info, QE identity and CRLs (unless `--no-collateral`) are fetched and embedded;
 5. `bundle.json` is written. Nothing secret is in it: quote, public tokens, public collateral,

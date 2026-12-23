@@ -98,7 +98,13 @@ pip install "voltage-verify[pq]"
 # inside the VM: the NVIDIA SDK first (it pins cryptography and PyJWT), then the tool
 pip install nv-attestation-sdk nvidia-ml-py
 pip install --no-deps voltage-verify
+# inside a VM with Python 3.13 or newer (Ubuntu 26.04): the SDK needs a Python 3.12 of its own
+uv tool install --python 3.12 "voltage-verify[attest]"
 ```
+
+**`EVIDENCE_REQUIRES_NEWER_CLAIMS_VERSION`, code 4024**: the NVIDIA drivers released with CUDA 13.5
+and later (620.70.10 for one) need claims version 4.0. Since 0.6.0 `attest` asks for it by itself;
+take 0.6.0 or later in the VM and on the machine that verifies.
 
 Source and issues: https://github.com/VoltageGPU/voltage-verify. The same wheel and source
 archive are mirrored with SHA-256 sums at https://voltagegpu.com/blog/two-proofs/voltage-verify/
@@ -139,6 +145,8 @@ Ubuntu, so pass the full path of the Python that has voltage-verify):
 
 ```
 sudo -E "$(command -v python)" -m voltage_verify attest --manifest manifest.json -o bundle.json
+# installed with uv tool (Ubuntu 26.04): the variable keeps root from leaving files that would block an upgrade
+sudo env PYTHONDONTWRITEBYTECODE=1 ~/.local/bin/voltage-verify attest --manifest manifest.json -o bundle.json
 ```
 
 Copy `bundle.json` back, then:
@@ -161,9 +169,9 @@ against Intel's collateral of today (`--accept-offline-tcb` accepts that, exit c
 Nothing here is VoltageGPU-specific, and the tool does not call VoltageGPU's API to attest or
 to verify. `manifest` and `verify` run entirely on your own machine. `attest` reads the kernel's
 own confidential-computing interface, `/sys/kernel/config/tsm/report` (configfs TSM, upstream
-since Linux 6.7, present on any distribution with a recent kernel), and calls NVIDIA's own SDK,
-`nv-attestation-sdk`, to talk to NVIDIA's Remote Attestation Service. Neither of those is a
-VoltageGPU endpoint. So `attest` runs the same way inside a TDX guest on Azure, on GCP, on a bare
+since Linux 6.7, present on any distribution with a recent kernel), reads the GPUs with NVIDIA's
+own SDK, `nv-attestation-sdk`, and has them judged by NVIDIA's Remote Attestation Service. None of
+those is a VoltageGPU endpoint. So `attest` runs the same way inside a TDX guest on Azure, on GCP, on a bare
 metal TDX host with a passthrough NVIDIA GPU, or on VoltageGPU: the interface is the Linux kernel
 and NVIDIA's own service, not us. `verify` checks the bundle against Intel's and NVIDIA's public
 collateral, also fetched from Intel and NVIDIA, never from VoltageGPU.

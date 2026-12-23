@@ -3,32 +3,47 @@
 
 It reads the manifest the verifier prepared, derives the two commitments, asks the Intel TDX
 guest driver for a quote over ``commitment512`` (through the kernel's configfs TSM
-interface), asks NVIDIA's attestation service for GPU claims over ``commitment256`` (through
-the nv-attestation-sdk), fetches the public collateral needed for offline verification, and
-writes one bundle. It chooses nothing: every hash comes from the manifest.
+interface), collects the GPU reports over ``commitment256`` (through the nv-attestation-sdk),
+has NVIDIA's attestation service judge them, fetches the public collateral needed for offline
+verification, and writes one bundle. It chooses nothing: every hash comes from the manifest.
 """
 
 from __future__ import annotations
 
 import errno
+import http.client
 import json
+import os
 import platform
 import secrets
 import shutil
 import subprocess
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import pcs, tdx
+import jwt
+
+from . import nvidia, pcs, tdx
 from .bundle import Bundle
 from .canonical import commitments
 from .manifest import validate_manifest
 
 TSM_REPORT_DIR = Path("/sys/kernel/config/tsm/report")
-NRAS_GPU_URL = "https://nras.attestation.nvidia.com/v3/attest/gpu"
+# NVIDIA's claims versions, in the order they are asked for, each with the address that serves it.
+# 2.0 comes first: it is what the drivers in use today are attested with, and what every release of
+# this tool reads. Drivers released with CUDA 13.5 and later (620.70.10 for one) write a report that
+# NVIDIA only judges in 4.0; asked for less, the service answers NEWER_CLAIMS_NEEDED.
+# https://docs.nvidia.com/attestation/specs/latest/opaque-data-format.html
+NRAS_CLAIMS: tuple[tuple[str, str], ...] = (
+    ("2.0", "https://nras.attestation.nvidia.com/v3/attest/gpu"),
+    ("4.0", "https://nras.attestation.nvidia.com/v4/attest/gpu"),
+)
+NEWER_CLAIMS_NEEDED = 4024
+NRAS_ATTEMPTS = 3
 NRAS_OCSP_URL = "https://ocsp.ndis.nvidia.com/"
 NRAS_RIM_URL = "https://rim.attestation.nvidia.com/v1/rim/"
 NRAS_JWKS_URL = "https://nras.attestation.nvidia.com/.well-known/jwks.json"
@@ -80,8 +95,8 @@ def gpu_count() -> int:
         return sum(1 for line in out.splitlines() if line.startswith("GPU "))
 
 
-def nras_attest(nonce_hex: str, mode: str) -> Any:
-    """Run the nv-attestation-sdk against NRAS with our nonce. Returns the parsed token array."""
+def gpu_evidence(nonce_hex: str, mode: str) -> list[dict[str, Any]]:
+    """The report and certificate chain of every GPU over our nonce, read by the nv-attestation-sdk."""
     try:
         from nv_attestation_sdk import attestation  # type: ignore
     except ImportError as err:
@@ -89,11 +104,10 @@ def nras_attest(nonce_hex: str, mode: str) -> Any:
     client = attestation.Attestation()
     client.set_name("voltage-verify")
     client.set_nonce(nonce_hex)
-    client.set_claims_version("2.0")
     client.add_verifier(
         attestation.Devices.GPU,
         attestation.Environment.REMOTE,
-        NRAS_GPU_URL,
+        NRAS_CLAIMS[0][1],
         "",
         ocsp_url=NRAS_OCSP_URL,
         rim_url=NRAS_RIM_URL,
@@ -106,23 +120,95 @@ def nras_attest(nonce_hex: str, mode: str) -> Any:
             evidence = client.get_evidence(options=options)
         except TypeError:
             evidence = client.get_evidence(options)
-        try:
-            ok = client.attest(evidence, options=options)
-        except TypeError:
-            ok = client.attest(evidence)
     else:
         # single-gpu and multi-gpu-nvle (NVLink encryption, Blackwell): each GPU is attested on
         # its own through the standalone path. NVLE is a link property, not something these
         # per-GPU tokens cover; verify.py states that outright (nvidia.scope).
         evidence = client.get_evidence()
-        ok = client.attest(evidence)
-    token = client.get_token()
-    if not token:
-        raise AttestError("NRAS returned no token")
-    parsed = json.loads(token) if isinstance(token, str) else token
-    if not ok:
-        raise AttestError("NRAS attestation did not succeed (token kept for diagnosis): " + json.dumps(parsed)[:300])
-    return parsed
+    if not evidence:
+        raise AttestError("the NVIDIA SDK returned no GPU evidence: is the GPU in confidential-computing mode and ready?")
+    return list(evidence)
+
+
+def _nras_post(url: str, body: bytes) -> bytes:
+    """POST to NVIDIA's service, again on a dropped connection or a 5xx: the evidence stays valid."""
+    headers = {"Content-Type": "application/json", "User-Agent": pcs.USER_AGENT}
+    # The two settings the SDK reads from the environment for this same request.
+    if os.environ.get("NVIDIA_ATTESTATION_SERVICE_KEY"):
+        headers["Authorization"] = f"Bearer {os.environ['NVIDIA_ATTESTATION_SERVICE_KEY']}"
+    if os.environ.get("NV_ALLOW_HOLD_CERT") == "true":
+        headers["X-NVIDIA-OCSP-ALLOW-CERT-HOLD"] = "true"
+    problem = ""
+    for attempt in range(NRAS_ATTEMPTS):
+        if attempt:
+            time.sleep(2 * attempt)
+        try:
+            request = urllib.request.Request(url, data=body, headers=headers)
+            with urllib.request.urlopen(request, timeout=60) as resp:  # noqa: S310
+                return resp.read()
+        except urllib.error.HTTPError as err:
+            problem = f"HTTP {err.code}: {err.read(300).decode('utf-8', 'replace')}"
+            if err.code < 500:
+                break
+        except (OSError, http.client.HTTPException) as err:
+            problem = str(err) or type(err).__name__
+    raise AttestError(f"NVIDIA's attestation service did not answer: {problem}")
+
+
+def _nras_answer(raw: bytes) -> tuple[list[Any], bool, dict[str, dict[str, Any]]]:
+    """NVIDIA's answer, its overall result and the claims of every GPU token, all still unverified."""
+    try:
+        answer = json.loads(raw)
+        overall = nvidia.unverified_claims(answer[0][1])
+        gpus = {name: nvidia.unverified_claims(token) for name, token in answer[1].items()}
+        if not gpus:
+            raise ValueError("no GPU token")
+    except (ValueError, LookupError, TypeError, AttributeError) as err:
+        raise AttestError(f"unexpected answer from NVIDIA's attestation service: {raw[:200]!r}") from err
+    return answer, overall.get("x-nvidia-overall-att-result") is True, gpus
+
+
+def _sdk_layout(answer: list[Any]) -> list[Any]:
+    """The answer in the layout nv-attestation-sdk stores, which every reader of a bundle expects.
+
+    The first element is an envelope the SDK signs with a public constant; so is this one. No
+    check reads it: what counts are the tokens of ``answer``, signed by NVIDIA.
+    """
+    claims = {"iss": "voltage-verify", "iat": int(time.time()), "jti": secrets.token_hex(16)}
+    envelope = jwt.encode(claims, "public constant: this envelope proves nothing", algorithm="HS256")
+    return [["JWT", envelope], {"REMOTE_GPU_CLAIMS": answer}]
+
+
+def nras_attest(nonce_hex: str, mode: str) -> Any:
+    """Have NVIDIA's service judge the GPUs over our nonce. Returns the token array of the bundle.
+
+    The GPUs are read once. The claims version is NVIDIA's to say: the first of ``NRAS_CLAIMS`` is
+    asked for, and the next one only if NVIDIA answers that this evidence needs a newer version.
+    """
+    evidence = gpu_evidence(nonce_hex, mode)
+    if len({item["arch"] for item in evidence}) != 1:
+        raise AttestError(f"GPUs of different architectures: {sorted({str(item['arch']) for item in evidence})}")
+    request = {
+        "nonce": nonce_hex,
+        "evidence_list": [{"evidence": item["evidence"], "certificate": item["certificate"]} for item in evidence],
+        "arch": evidence[0]["arch"],
+    }
+    note = ""
+    for version, url in NRAS_CLAIMS:
+        body = json.dumps({**request, "claims_version": version}).encode()
+        answer, accepted, gpus = _nras_answer(_nras_post(url, body))
+        if accepted:
+            print(f"NVIDIA accepted the GPU evidence (claims version {version}{note})")
+            return _sdk_layout(answer)
+        refusals = {name: nvidia.nras_refusal(claims) for name, claims in gpus.items()}
+        if not any(refusal and refusal[0] == NEWER_CLAIMS_NEEDED for refusal in refusals.values()):
+            reasons = "; ".join(f"{name}: {refusal[1]}" for name, refusal in refusals.items() if refusal)
+            raise AttestError(f"NVIDIA refused the GPU evidence. {reasons or 'No reason given.'}")
+        note = f": this driver's evidence needs more than {version}, code {NEWER_CLAIMS_NEEDED}"
+    raise AttestError(
+        f"NVIDIA asks for a claims version newer than {NRAS_CLAIMS[-1][0]}, the last one this release knows: "
+        "upgrade voltage-verify"
+    )
 
 
 def fetch_json(url: str) -> dict[str, Any]:

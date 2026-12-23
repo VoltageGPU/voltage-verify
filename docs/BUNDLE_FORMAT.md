@@ -44,8 +44,8 @@ A bundle is one JSON document. Keys are sorted when written; readers must not re
 spaces, UTF-8, non-ASCII characters kept as is, no floats anywhere. This matches RFC 8785 for
 the value types a manifest contains.
 
-* `commitments.sha256 = SHA-256(canonical)`, hex. This is the NVIDIA nonce: the SDK passes it
-  to NRAS, which returns it in the verifier token as `eat_nonce`.
+* `commitments.sha256 = SHA-256(canonical)`, hex. This is the NVIDIA nonce: the GPU signs its
+  report over it, and NRAS returns it in every token as `eat_nonce`.
 * `commitments.sha512 = SHA-512(canonical)`, hex. This is the TDX `report_data`: written to
   the configfs TSM `inblob`, returned verbatim at byte offset 568 of the quote.
 
@@ -84,5 +84,10 @@ presents after a rotation, and never to supply a key.
 
 * A reader must reject any `format` it does not know.
 * Fields may be added in later minor formats; unknown fields are ignored.
-* `nras` is stored exactly as the NVIDIA SDK returns it, so any change in the SDK layout
-  shows up as a verification failure rather than a silent reinterpretation.
+* The tokens in `nras` are stored exactly as NVIDIA returns them, in the layout of its Python SDK,
+  so any change in that layout shows up as a verification failure rather than a silent
+  reinterpretation. The first element is a local envelope signed with a public constant: it proves
+  nothing and no check reads it.
+* The claims version is the one NVIDIA signed in the verifier token, `x-nvidia-ver`: 2.0, or 4.0
+  for the drivers released with CUDA 13.5 and later. Reading 4.0 takes voltage-verify 0.6.0 or
+  later. A version the reader has no policy for must be refused.

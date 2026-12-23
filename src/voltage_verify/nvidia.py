@@ -14,6 +14,10 @@ workload commitment in the verifier token and in every device token, and applies
 policy on the per-GPU claims (measurements succeeded, secure boot on, debug off, nonce
 matched, report signature and certificate chain validated by NVIDIA).
 
+NVIDIA signs its claims in several versions, named by the verifier token (``x-nvidia-ver``). Two
+are judged here, each with its own policy: 2.0, and 4.0, the only one NVIDIA gives for the
+reports of drivers released with CUDA 13.5 and later. Any other version is refused by name.
+
 Signing keys are taken from the bundle's own JWKS only, and only through their x5c chain:
 the leaf must be issued by a pinned NRAS intermediate (or, only when the verifier opts in with
 ``live_anchors``, by an intermediate that NVIDIA's live JWKS presents, to survive a rotation),
@@ -52,7 +56,7 @@ ALLOWED_ALGS = tuple(ALG_CURVES)
 JWK_CURVES = frozenset({"P-384", "P-256"})
 NVIDIA_ORG = "NVIDIA Corporation"
 MAX_KID_LEN = 200
-MAX_TOKEN_LEN = 16 * 1024  # real NRAS tokens are under 2 KiB
+MAX_TOKEN_LEN = 16 * 1024  # real NRAS tokens are under 2 KiB in claims version 2.0, 4 KiB in 4.0
 _B64URL = re.compile(r"[A-Za-z0-9_-]+")
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 
@@ -83,6 +87,31 @@ DEVICE_POLICY: dict[str, Any] = {
     "x-nvidia-gpu-attestation-report-signature-verified": True,
     "x-nvidia-gpu-attestation-report-cert-chain-validated": True,
 }
+
+# Claims version 4.0 describes each certificate chain in an object where 2.0 had one boolean. These
+# are the values NVIDIA's own default policy asks for (attestation-sdk, claims_evaluator.cpp), on
+# the GPU's chain and on those of the driver and VBIOS reference measurements.
+_GOOD_CHAIN: dict[str, Any] = {
+    "x-nvidia-cert-status": "valid",
+    "x-nvidia-cert-ocsp-status": "good",
+    "x-nvidia-cert-ocsp-nonce-matches": True,
+    "x-nvidia-cert-ocsp-response-valid": True,
+}
+DEVICE_POLICY_4_0: dict[str, Any] = {
+    "x-nvidia-gpu-claims-version": "4.0",
+    "measres": "success",
+    "secboot": True,
+    "dbgstat": "disabled",
+    "x-nvidia-gpu-attestation-report-nonce-match": True,
+    "x-nvidia-gpu-attestation-report-signature-verified": True,
+    "x-nvidia-gpu-attestation-report-cert-chain": _GOOD_CHAIN,
+    "x-nvidia-gpu-attestation-report-cert-chain-fwid-match": True,
+    "x-nvidia-gpu-driver-rim-cert-chain": _GOOD_CHAIN,
+    "x-nvidia-gpu-vbios-rim-cert-chain": _GOOD_CHAIN,
+    "x-nvidia-mismatch-opaque-data-records": None,
+}
+# Claims version, as signed in the verifier token, -> what every GPU token must say.
+CLAIMS_POLICIES: dict[str, dict[str, Any]] = {"2.0": DEVICE_POLICY, "4.0": DEVICE_POLICY_4_0}
 
 
 class NrasError(ValueError):
@@ -318,6 +347,7 @@ class NrasResult:
     issued_at: datetime | None
     expires_at: datetime | None
     policy_failures: list[str]
+    claims_version: str = "2.0"
     # Tokens ("verifier", then GPU names) whose eat_nonce is not the expected nonce; each one
     # is also in policy_failures, so overall_ok already accounts for it.
     nonce_mismatch: list[str] = field(default_factory=list)
@@ -359,6 +389,43 @@ def _listed_digests(verifier: VerifiedToken) -> dict[str, str]:
     return listed
 
 
+def nras_refusal(claims: dict[str, Any]) -> tuple[int | None, str] | None:
+    """``(code, text)`` when NVIDIA says in a GPU token why it refused the evidence, else None."""
+    details = claims.get("x-nvidia-error-details")
+    if not isinstance(details, dict):
+        return None
+    code, reason, text = (details.get(key) for key in ("code", "message", "description"))
+    line = " ".join(f"{reason} (code {code}): {text}".split())
+    return code if isinstance(code, int) else None, "".join(c for c in line if c.isprintable())[:300]
+
+
+def _claim_failures(name: str, claims: dict[str, Any], policy: dict[str, Any]) -> list[str]:
+    """One sentence per claim of ``policy`` that ``claims`` does not hold, objects field by field."""
+    failures: list[str] = []
+    for claim, wanted in policy.items():
+        got = claims.get(claim)
+        if isinstance(wanted, dict):
+            fields = got if isinstance(got, dict) else {}
+            failures += [
+                f"{name}: {claim}, {field} is {fields.get(field)!r}, expected {value!r}"
+                for field, value in wanted.items()
+                if fields.get(field) != value
+            ]
+        elif got != wanted:
+            failures.append(f"{name}: {claim} is {got!r}, expected {wanted!r}")
+    return failures
+
+
+def _policy_for(verifier: VerifiedToken) -> tuple[str, dict[str, Any] | None]:
+    """The claims version NVIDIA signed, and its policy (None: this release cannot judge it).
+
+    A token without the claim is held to the 2.0 policy, as every release before 0.6.0 did.
+    """
+    version = verifier.claims.get("x-nvidia-ver", "2.0")
+    policy = CLAIMS_POLICIES.get(version) if isinstance(version, str) else None
+    return str(version)[:16], policy
+
+
 def verify_nras(
     payload: Any,
     jwks: dict[str, Any],
@@ -384,6 +451,12 @@ def verify_nras(
         failures.append(f"eat_nonce {nonce[:16]}... does not match the commitment {expected[:16]}...")
     if verifier.claims.get("x-nvidia-overall-att-result") is not True:
         failures.append("x-nvidia-overall-att-result is not true")
+    version, policy = _policy_for(verifier)
+    if policy is None:
+        known = ", ".join(CLAIMS_POLICIES)
+        failures.append(
+            f"NVIDIA claims version {version!r} is not one this release judges ({known}): upgrade voltage-verify"
+        )
     listed = _listed_digests(verifier)
     if set(listed) != set(devices):
         missing, extra = sorted(set(listed) - set(devices)), sorted(set(devices) - set(listed))
@@ -404,9 +477,10 @@ def verify_nras(
         if dev_nonce != expected:
             mismatch.append(name)
             failures.append(f"{name}: eat_nonce {dev_nonce[:16]}... does not match the commitment {expected[:16]}...")
-        for claim, wanted in DEVICE_POLICY.items():
-            if dev.claims.get(claim) != wanted:
-                failures.append(f"{name}: {claim} is {dev.claims.get(claim)!r}, expected {wanted!r}")
+        refusal = nras_refusal(dev.claims)
+        if refusal:
+            failures.append(f"{name}: refused by NVIDIA, {refusal[1]}")
+        failures += _claim_failures(name, dev.claims, policy or {})
         if allowed_hwmodels and dev.claims.get("hwmodel") not in allowed_hwmodels:
             failures.append(f"{name}: hwmodel {dev.claims.get('hwmodel')!r} not in {sorted(allowed_hwmodels)}")
         verified_devices.append(dev)
@@ -421,6 +495,7 @@ def verify_nras(
         issued_at=_ts(verifier.claims.get("iat")),
         expires_at=_ts(verifier.claims.get("exp")),
         policy_failures=failures,
+        claims_version=version,
         nonce_mismatch=mismatch,
     )
 

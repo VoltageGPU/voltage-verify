@@ -409,6 +409,7 @@ def verify_bundle(
             )
             report.facts["nvidia"] = {
                 "mode": bundle.nvidia_mode,
+                "claims_version": res.claims_version,
                 "issued_at": res.issued_at.isoformat() if res.issued_at else None,
                 "expires_at": res.expires_at.isoformat() if res.expires_at else None,
                 "devices": [
@@ -436,6 +437,8 @@ def verify_bundle(
                 "overall result true, every GPU: measurements ok, secure boot on, debug off, "
                 "nonce matched, report signature and chain validated"
             )
+            if res.claims_version != "2.0":  # the line of a 2.0 bundle stays the one of 0.5.0
+                policy_ok_text += f" (NVIDIA claims version {res.claims_version})"
             report.add("nvidia.policy", not policy, policy_ok_text if not policy else "; ".join(policy))
             if res.issued_at:
                 drift = abs(res.issued_at - bundle.created_at)
