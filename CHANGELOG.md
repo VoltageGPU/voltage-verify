@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.6.0 (2026-12-24)
+
+Works with the NVIDIA drivers released with CUDA 13.5 and later (620.70.10 for one, on Ubuntu 26.04
+images). These drivers write a GPU report that NVIDIA's service only judges in claims version 4.0.
+Asked for 2.0, as every release up to 0.5.0 did, it refuses with code 4024,
+`EVIDENCE_REQUIRES_NEWER_CLAIMS_VERSION`, and `attest` stopped at `NRAS attestation did not succeed`.
+
+**Upgrade on both sides**: a bundle made with such a driver carries 4.0 claims, and a verifier up to
+0.5.0 refuses it (`x-nvidia-gpu-attestation-report-cert-chain-validated is None, expected True`).
+
+* `attest` picks the claims version by itself, there is no option to set: it asks for 2.0 first, and
+  again for 4.0, over the same evidence and nonce, only if NVIDIA answers 4024. One line says which
+  one was used. A driver that works in 2.0 keeps the same request and gives the same bundle.
+* `attest` sends that request itself. `nv-attestation-sdk`, whose support NVIDIA ended on
+  15 September 2026, still reads the GPUs. A dropped connection or a server error is tried again,
+  twice; a refusal shows NVIDIA's reason and code instead of the start of a token.
+* `verify` judges claims versions 2.0 and 4.0, each with its own policy, and refuses any other by
+  name. 2.0 is unchanged. In 4.0 every GPU must also have its own certificate chain, and those of the
+  driver and VBIOS reference measurements, valid, not revoked and freshly checked, and no opaque
+  data mismatch: the values NVIDIA's own default policy asks for. `nvidia.policy` names the version
+  when it is not 2.0, a refused answer shows NVIDIA's reason, and `--json` has a new key,
+  `nvidia.claims_version`.
+* Nothing else changes: a 2.0 bundle verifies with the same lines, the same `RESULT` and the same
+  exit code.
+
 ## 0.5.0 (2026-12-11)
 
 Verification receipts, optional. Nothing changes for a bundle, a manifest or any existing command:
