@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.6.0 (2026-12-24)
+## 0.6.0 (2026-12-29)
 
 Works with the NVIDIA drivers released with CUDA 13.5 and later (620.70.10 for one, on Ubuntu 26.04
-images). These drivers write a GPU report that NVIDIA's service only judges in claims version 4.0.
+images; the Ubuntu 24.04 images moved to driver 620 on 29 December 2026). These drivers write a GPU report that NVIDIA's service only judges in claims version 4.0.
 Asked for 2.0, as every release up to 0.5.0 did, it refuses with code 4024,
 `EVIDENCE_REQUIRES_NEWER_CLAIMS_VERSION`, and `attest` stopped at `NRAS attestation did not succeed`.
 
