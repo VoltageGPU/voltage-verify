@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.1 (2026-12-31)
+
+`verify` now says what a `VERIFIED` leaves out. No verdict changes: the `RESULT` line and the exit code
+of a bundle are the ones of 0.6.0.
+
+* The fields of a bundle that no signature covers (`environment`, `tool`, `created_at`,
+  `nvidia.mode`, `tdx.report_data_hex`, `collateral.intel.fetched_at`) are named above
+  `RESULT: VERIFIED`, and in `--json` under the new key `unsigned`. They could be edited without a word.
+* New warning `bundle.unsigned`, only when one of them contradicts the signed evidence: another GPU
+  model or number, a mode that does not fit the number of GPUs, another report_data, or edited bytes
+  around the certificates of the quote, the last one included (`tdx.unsigned_bytes` for `quote`). The
+  H100 and the H200 share one signed model, `GH100`: one written for the other is not detected.
+* Without `--challenge`, the line above `RESULT: VERIFIED` says that freshness was not checked and that
+  a replayed bundle passes too.
+* An empty `--challenge` is refused as `empty challenge`, exit code 2, with where to find one, by
+  `verify`, `selftest` and `manifest`. It was reported as a replayed bundle, exit code 1: what
+  `$(python3 ...)` gives on Windows, where `python3` is often absent. The README no longer uses it.
+* `selftest --help` announces the ten mutations it runs, not six.
+
 ## 0.6.0 (2026-12-29)
 
 Works with the NVIDIA drivers released with CUDA 13.5 and later (620.70.10 for one, on Ubuntu 26.04
