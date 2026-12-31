@@ -251,7 +251,7 @@ def test_reference_bundle_prints_the_lines_of_0_3_0():
         report.verdict == "VERIFIED (TCB and revocation from the bundle's Intel collateral, not checked against Intel today)"
     )
     assert sorted(report.facts) == ["artifacts", "commitment_sha256", "commitment_sha512", "image", "nvidia", "tdx"]
-    assert sorted(report.to_json()) == ["checks", "facts", "limits", "ok", "verdict"]
+    assert sorted(report.to_json()) == ["checks", "facts", "limits", "ok", "unsigned", "verdict"]
 
 
 def test_cli_on_the_reference_bundle_is_unchanged(capsys):

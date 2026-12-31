@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -47,6 +48,15 @@ TD_SOFTWARE_NOT_PINNED = "TD software not pinned: pass --expect-mrtd to check it
 # Without the challenge the verifier issued, a bundle replayed from another session verifies.
 NO_CHALLENGE = "no challenge supplied: freshness and replay not checked"
 
+# The fields of a bundle that no signature covers, as they appear in the file. created_at is only
+# held to 15 minutes of NVIDIA's signed time (nvidia.freshness); the others are compared to nothing,
+# except by bundle.unsigned, which warns when one contradicts what Intel or NVIDIA signed.
+UNSIGNED_FIELDS = ("environment", "tool", "created_at", "nvidia.mode", "tdx.report_data_hex", "collateral.intel.fetched_at")
+# The product names nvidia-smi gives for a signed hwmodel. The H100 and the H200 share GH100: the
+# signed claim does not tell them apart. A hwmodel that is not here is not compared.
+HWMODEL_PRODUCTS = {"GH100": ("H100", "H200", "H800", "H20"), "GB20X": ("RTX",), "GB110": ("B300",)}
+QUOTE_UNSIGNED_ALTERED = "unsigned bytes of the quote, around the PCK certificates, are not the usual padding"
+
 # Offline, what a VERIFIED does not cover. Named in the verdict (and the CLI exits 3, not 0)
 # unless the caller accepts it with --accept-offline-tcb.
 QUOTE_TCB_OFFLINE = "signatures only, TCB not checked offline"
@@ -81,6 +91,8 @@ class Report:
     # What a passing report did not check (offline TCB). ``ok`` stays true; the verdict names
     # each limit and the CLI exits 3 instead of 0.
     limits: list[str] = field(default_factory=list)
+    # The fields of a bundle that no signature covers (UNSIGNED_FIELDS); empty for a bare quote.
+    unsigned: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -104,6 +116,7 @@ class Report:
             "ok": self.ok,
             "verdict": self.verdict,
             "limits": list(self.limits),
+            **({"unsigned": list(self.unsigned)} if self.unsigned else {}),
             "checks": [{"name": c.name, "result": c.label, "detail": c.detail} for c in self.checks],
             "facts": self.facts,
         }
@@ -180,6 +193,37 @@ def _check_collateral_age(report: Report, collateral: pcs.Collateral, now: datet
     )
 
 
+def _gpu_names(environment: Any) -> list[str]:
+    """The GPU names of ``environment.gpus`` (the output of ``nvidia-smi -L``), one per GPU."""
+    text = environment.get("gpus") if isinstance(environment, dict) else None
+    return re.findall(r"^GPU \d+: (.{1,80}?)(?: \(UUID|$)", text, re.MULTILINE) if isinstance(text, str) else []
+
+
+def _check_unsigned(report: Report, bundle: Bundle, quote: tdx.Quote | None) -> None:
+    """Warn when a field nobody signed contradicts what was signed. ``quote``: None unless its
+    signatures verify. No check is added when nothing contradicts: that proves nothing."""
+    found: list[str] = []
+    devices = (report.facts.get("nvidia") or {}).get("devices") or []
+    names = _gpu_names(bundle.environment)
+    if devices:
+        signed = sorted({str(d["hwmodel"]) for d in devices})
+        products = [p for model in signed for p in HWMODEL_PRODUCTS.get(model, ())]
+        other = next((n for n in names if not any(p in n for p in products)), None)
+        if other and all(model in HWMODEL_PRODUCTS for model in signed):
+            found.append(f"environment.gpus says {other!r}, NVIDIA signed {', '.join(signed)}")
+        if names and len(names) != len(devices):
+            found.append(f"environment.gpus lists {len(names)} GPU(s), NVIDIA signed {len(devices)}")
+        if bundle.nvidia_mode in KNOWN_NVIDIA_MODES and (bundle.nvidia_mode == "single-gpu") != (len(devices) == 1):
+            found.append(f"nvidia.mode says {bundle.nvidia_mode}, NVIDIA signed {len(devices)} GPU(s)")
+    if quote is not None:
+        if bundle.report_data != quote.report.report_data:
+            found.append("tdx.report_data_hex is not the report_data Intel signed")
+        if quote.unsigned_altered:
+            found.append(QUOTE_UNSIGNED_ALTERED)
+    if found:
+        report.add("bundle.unsigned", False, "unsigned data contradicts the proof: " + "; ".join(found), required=False)
+
+
 def _pinned(expected: dict[str, bytes] | None) -> dict[str, bytes]:
     """The caller's pinned registers; an unknown name is a programming error, not a failed check."""
     unknown = sorted(set(expected or {}) - set(MEASUREMENTS))
@@ -232,7 +276,7 @@ def verify_bundle(
     against the manifest's commitment to it (``health.report``).
     """
     pinned = _pinned(expected_measurements)
-    report = Report()
+    report = Report(unsigned=list(UNSIGNED_FIELDS))
     now = at or datetime.now(timezone.utc)
 
     # 1. Manifest and commitments.
@@ -278,6 +322,7 @@ def verify_bundle(
 
     # 2. Intel TDX quote: structure, binding, signatures.
     quote: tdx.Quote | None = None
+    quote_ok = False
     try:
         quote = tdx.parse_quote(bundle.quote)
         report.add("tdx.structure", True, f"TDX quote v{quote.version}, TEE 0x{quote.tee_type:x}, {len(bundle.quote)} bytes")
@@ -311,7 +356,6 @@ def verify_bundle(
             )
         except tdx.QuoteError as err:
             report.add("tdx.signatures", False, str(err))
-            quote_ok = False
         else:
             quote_ok = True
 
@@ -493,6 +537,8 @@ def verify_bundle(
         if binding.limit is not None:
             report.limits.append(binding.limit)
 
+    # 8. What nobody signed, against what was.
+    _check_unsigned(report, bundle, quote if quote_ok else None)
     return report
 
 
@@ -531,6 +577,8 @@ def verify_quote(
             f"{quote.trailing} bytes after the signature data were ignored (not covered by any signature)",
             required=False,
         )
+    if quote.unsigned_altered:
+        report.add("tdx.unsigned_bytes", False, QUOTE_UNSIGNED_ALTERED, required=False)
     report.facts["tdx"] = {
         "mr_td": quote.report.mr_td.hex(),
         "mr_seam": quote.report.mr_seam.hex(),

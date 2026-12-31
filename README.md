@@ -40,11 +40,10 @@ Verify a real bundle, captured by us inside a rented Intel TDX VM with an RTX PR
 ```bash
 pip install "voltage-verify>=0.3.0"
 curl -sLO https://raw.githubusercontent.com/VoltageGPU/confidential-gpu-attestation-evidence/main/rtx6000b-2026-09-17/bundle.json
-curl -sLO https://raw.githubusercontent.com/VoltageGPU/confidential-gpu-attestation-evidence/main/rtx6000b-2026-09-17/manifest.json
-voltage-verify verify bundle.json \
-  --challenge "$(python3 -c "import json; print(json.load(open('manifest.json'))['challenge'])")" \
-  --hwmodel GB20X --gpus 1
+voltage-verify verify bundle.json --hwmodel GB20X --gpus 1 --challenge d807768657e40ee62d430d9dc5eb924d520ba1d07e351bc44ee59dbe611085a7
 ```
+
+The same lines work on Linux, macOS and Windows (in Windows PowerShell, type `curl.exe` for `curl`).
 
 Expected last line: `RESULT: VERIFIED`, with the platform judged on Intel's collateral of today.
 Change one character of the challenge and run it again: the result flips to `NOT VERIFIED`.
@@ -70,7 +69,8 @@ Verified means:
   answered that nonce passed attestation with secure boot on and debugging off;
 * both proofs were made after you issued the challenge, so they cannot be replayed from an
   earlier session or copied from another tenant (with `--challenge`; without it,
-  `manifest.challenge` warns that freshness and replay are not checked).
+  `manifest.challenge` warns that freshness and replay are not checked, and the line above
+  `RESULT: VERIFIED` repeats it).
 
 Verified does **not** mean:
 
@@ -84,6 +84,11 @@ Verified does **not** mean:
   `TD software not pinned: pass --expect-mrtd to check it`;
 * that the attested GPUs are attached to this VM: NVIDIA's tokens name no TD, and the quote and
   the tokens meet only in the manifest they both commit to;
+* anything about the fields of the bundle that nobody signed: `environment` (the GPU names of
+  `nvidia-smi` among them), `tool`, `created_at`, `nvidia.mode`, `tdx.report_data_hex` and the date the
+  Intel collateral was fetched. Anyone can edit them and the bundle still verifies: `verify` lists them above
+  the result, and `bundle.unsigned` warns when one contradicts what was signed. The H100 and the
+  H200 share the signed model `GH100`, so one written in place of the other is not a contradiction;
 * anything about a VM you did not attest yourself.
 
 `docs/WHAT_IT_PROVES.md` goes through every check and its limit.

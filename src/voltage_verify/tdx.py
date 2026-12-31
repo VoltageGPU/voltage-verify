@@ -32,7 +32,7 @@ from importlib import resources
 
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.x509.oid import ObjectIdentifier
@@ -170,6 +170,9 @@ class Quote:
     # Bytes after the signature data that were ignored (only when parse_quote was
     # called with allow_trailing=True). Zero for anything this tool produced.
     trailing: int = 0
+    # The bytes no signature covers are not what a quote carries there (line breaks and padding
+    # around the PCK certificates): somebody edited them.
+    unsigned_altered: bool = False
 
     @property
     def signed_bytes(self) -> bytes:
@@ -189,6 +192,15 @@ def _p256_verify(public_key: ec.EllipticCurvePublicKey, raw_sig: bytes, message:
         raise QuoteError("expected a 64-byte raw ECDSA signature")
     der_sig = encode_dss_signature(int.from_bytes(raw_sig[:32], "big"), int.from_bytes(raw_sig[32:], "big"))
     public_key.verify(der_sig, message, ec.ECDSA(hashes.SHA256()))
+
+
+def _only_the_chain(pem: bytes, chain: list[x509.Certificate]) -> bool:
+    """True when ``pem`` holds these certificates, line breaks and zero padding, and nothing else.
+
+    A PEM parser skips the rest, and no signature covers it: the last byte of a quote is there.
+    """
+    certificates = b"".join(c.public_bytes(serialization.Encoding.PEM) for c in chain)
+    return pem.translate(None, b"\r\n\x00") == certificates.translate(None, b"\r\n\x00")
 
 
 def parse_quote(raw: bytes, *, allow_trailing: bool = False) -> Quote:
@@ -263,6 +275,7 @@ def parse_quote(raw: bytes, *, allow_trailing: bool = False) -> Quote:
         qe_auth_data=qe_auth,
         pck_chain=list(chain),
         trailing=trailing,
+        unsigned_altered=pem_start + inner_size != len(cert) or not _only_the_chain(cert[pem_start:], chain),
     )
 
 

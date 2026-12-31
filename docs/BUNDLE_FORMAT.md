@@ -91,3 +91,15 @@ presents after a rotation, and never to supply a key.
 * The claims version is the one NVIDIA signed in the verifier token, `x-nvidia-ver`: 2.0, or 4.0
   for the drivers released with CUDA 13.5 and later. Reading 4.0 takes voltage-verify 0.6.0 or
   later. A version the reader has no policy for must be refused.
+
+## Fields no signature covers
+
+`environment`, `tool`, `created_at`, `nvidia.mode`, `tdx.report_data_hex` and
+`collateral.intel.fetched_at` are written by the machine that made the bundle and signed by nobody.
+`created_at` must be within 15 minutes of the time NVIDIA signed (`nvidia.freshness`). Since 0.6.1
+`verify` lists these fields above `RESULT: VERIFIED` (`unsigned` in `--json`), and warns
+(`bundle.unsigned`) when one contradicts the signed evidence: another GPU model or number, a mode
+that does not fit the number of GPUs, another report_data, or edited bytes around the certificates of
+the quote. The verdict and the exit code do not change. The unused keys of the embedded JWKS, the
+line breaks of the certificates and the text labels around the NVIDIA tokens are not signed either;
+they carry no fact.

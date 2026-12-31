@@ -19,7 +19,8 @@ from .health.report import MAX_REPORT_BYTES
 from .manifest import ManifestError, build_manifest
 from .pcs import DEFAULT_MAX_COLLATERAL_AGE
 from .registry import RegistryError
-from .verify import MEASUREMENTS, Report, malformed_report, verify_bundle, verify_quote
+from .selftest import MUTATIONS, run_selftest
+from .verify import MEASUREMENTS, NO_CHALLENGE, Report, malformed_report, verify_bundle, verify_quote
 
 ALLOW_DEBUG_HELP = "report a TD in debug mode as a warning, not a failure (its host can read and modify its memory)"
 MEASUREMENT_HELP = {
@@ -44,6 +45,10 @@ TRUST_LIVE_HELP = (
 HEALTH_HELP = (
     "the health report the manifest commits to (`manifest --health`): checked against that commitment, "
     "and its verdict repeated (health.report)"
+)
+EMPTY_CHALLENGE = (
+    "error: empty challenge: pass the 64 characters that `voltage-verify manifest` prints and writes "
+    'as "challenge" in manifest.json'
 )
 # Exit codes: 0 verified, 1 a required check failed, 2 unusable input, 3 verified with a limit
 # named in the verdict (offline TCB), which --accept-offline-tcb accepts.
@@ -74,6 +79,15 @@ def _expected_measurements(args: argparse.Namespace) -> dict[str, bytes]:
     return pinned
 
 
+def _empty_challenge(args: argparse.Namespace) -> bool:
+    """Say so when --challenge was given with nothing in it: a command substitution that failed
+    (`$(python3 ...)` where there is no python3) is not a replayed bundle."""
+    if args.challenge is None or args.challenge.strip():
+        return False
+    print(EMPTY_CHALLENGE, file=sys.stderr)
+    return True
+
+
 def _exit_code(report: Report) -> int:
     if not report.ok:
         return 1
@@ -91,10 +105,20 @@ def _print_report(report: Report) -> None:
     if "nvidia" in facts:
         for d in facts["nvidia"]["devices"]:
             print(f"GPU: {d['name']} {d['hwmodel']} driver {d['driver']} vbios {d['vbios']} measurements {d['measres']}")
+    if report.ok:  # what the RESULT line below does not say; the line itself never changes
+        notes = []
+        if report.unsigned:
+            notes.append(f"NOT SIGNED: {', '.join(report.unsigned)}: anyone can edit these fields")
+        if any(c.detail == NO_CHALLENGE for c in report.checks):
+            notes.append("NOT CHECKED: freshness. A replayed bundle passes too: give the challenge you issued, --challenge")
+        if notes:
+            print("\n" + "\n".join(notes))
     print("\nRESULT:", report.verdict)
 
 
 def cmd_manifest(args: argparse.Namespace) -> int:
+    if _empty_challenge(args):
+        return 2
     extra: dict[str, str] = {}
     for item in args.extra or []:
         if "=" not in item:
@@ -155,6 +179,8 @@ def _show(report: Report, as_json: bool) -> None:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
+    if _empty_challenge(args):
+        return 2
     try:
         pinned = _expected_measurements(args)
     except ValueError as err:
@@ -264,8 +290,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_selftest(args: argparse.Namespace) -> int:
-    from .selftest import run_selftest
-
+    if _empty_challenge(args):
+        return 2
     bundle = _load(args.bundle)
     if bundle is None:
         return 2
@@ -438,7 +464,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--artifact", action="append", help="file to hash (model weights, config); repeatable")
     m.add_argument("--extra", action="append", help="key=value to include in the manifest; repeatable")
     m.add_argument("--statement", help="free text describing the run")
-    m.add_argument("--challenge", default="auto", help="32-byte hex challenge, or 'auto' to generate one")
+    m.add_argument("--challenge", nargs="?", const="", default="auto", help="32-byte hex challenge; 'auto' generates one")
     m.add_argument("--health", metavar="FILE", help="health report (`health -o`) to commit to: the attestation covers it")
     m.add_argument("-o", "--output", default="manifest.json")
     m.set_defaults(func=cmd_manifest)
@@ -456,7 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = sub.add_parser("verify", help="verify a bundle")
     v.add_argument("bundle")
-    v.add_argument("--challenge", help="the challenge you issued; rejects replayed bundles")
+    v.add_argument("--challenge", nargs="?", const="", help="the challenge you issued; rejects replayed bundles")
     v.add_argument("--image-digest", help="expected sha256:... of the workload image")
     v.add_argument("--offline", action="store_true", help="use the collateral embedded in the bundle")
     v.add_argument("--max-collateral-age", type=_days, default=DEFAULT_MAX_COLLATERAL_AGE, metavar="DAYS", help=MAX_AGE_HELP)
@@ -485,9 +511,9 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("bundle")
     i.set_defaults(func=cmd_inspect)
 
-    s = sub.add_parser("selftest", help="verify a bundle, then check that six mutations are rejected")
+    s = sub.add_parser("selftest", help=f"verify a bundle, then check that {len(MUTATIONS)} mutations are rejected")
     s.add_argument("bundle")
-    s.add_argument("--challenge")
+    s.add_argument("--challenge", nargs="?", const="", help="the challenge you issued")
     s.add_argument("--offline", action="store_true")
     s.add_argument("--max-collateral-age", type=_days, default=DEFAULT_MAX_COLLATERAL_AGE, metavar="DAYS", help=MAX_AGE_HELP)
     s.set_defaults(func=cmd_selftest)
